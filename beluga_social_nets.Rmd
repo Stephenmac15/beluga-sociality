@@ -1,0 +1,1154 @@
+---
+title: "Spatial net"
+output: html_notebook
+---
+
+```{r}
+
+```
+
+### Get the observed data
+
+0.1 Load some libraries
+
+```{r}
+#library(rgdal)
+library(ggplot2)
+library(sp)
+#library(raster)
+#library(spatialEco)
+#library(brms)
+#library(rgeos)
+library(lubridate)
+library(dplyr)
+library(asnipe)
+library(igraph)
+library(tidyr)
+library(sf)
+```
+
+0.2 Get the beluga data
+
+```{r}
+#get data
+df.net <- read.csv("data/Listing Photo Capture 041218.csv")
+df.sight <- read.csv("data/Registre ID 041218.csv")
+df.nct <- read.csv("data/Ct DL DBase 8917 MASTER 3MTSim_JUVE.csv")
+
+#Unfiltered ID/NCT data just for social network exercise
+df.net_raw <- df.net
+
+#get filter options
+df.ID.NC <- readxl::read_excel("data/Export ID par NC.xlsx") 
+colnames(df.ID.NC) <- c("ID","year","NCT","NC","qaulRight","qualLeft","visCodeRight","visCodeLeft")
+df.ID.RI <- readxl::read_excel("data/Export ID RIx et RImax.xlsx") 
+
+#get updated sex
+df.sex <- readxl::read_xlsx("data/ID Sex rev.05-2020.xlsx")
+colnames(df.sex)[2]<- 'dnaSex'
+
+# table(df.sight$Statut)
+# df.sight %>% group_by(Statut) %>% summarize(tot = n()) %>% mutate(per = tot/sum(tot))
+# #0.6731518
+# 
+# df.sight %>% group_by(Statut) %>% summarise(mu = mean(Nombre.de.capture.CaptData, na.rm=T), sd = sd(Nombre.de.capture.CaptData, na.rm=T), minN = min(Nombre.de.capture.CaptData, na.rm=T), maxN = max(Nombre.de.capture.CaptData, na.rm=T) )
+
+#get long and lat into numeric format
+df.nct$lat <- as.numeric(as.character(df.nct$Latitude))
+df.nct$long <- as.numeric(as.character(df.nct$Longitude ))
+
+#get percentage of identified individuals at each contact
+df.nct.maxDens <- df.nct %>% dplyr::select(NCT,Total.den.)  #total viewed
+df.nct.maxDens <- df.nct.maxDens %>% group_by(NCT) %>% summarise(maxTot=max(Total.den.) )
+df.net.numbID<-df.net %>% group_by(NCT) %>% summarise(numbIDs = length(unique(ID)) )
+df.nct.per <- left_join(df.nct.maxDens, df.net.numbID, by="NCT")
+df.nct.per$ID.per.total <- df.nct.per$numbIDs / df.nct.per$maxTot
+df.nct.per.sub <- df.nct.per[df.nct.per$ID.per.total<=1 & df.nct.per$ID.per.total>=0,]
+hist(df.nct.per.sub$ID.per.total)
+
+#get time range
+table(df.net$Annee)
+```
+
+0.3 The following is a list of parameters that can be changed to tailor the analysis to a particular question.
+
+```{r choose filter parameters}
+###parameters for data management
+
+#if the analysis should focus on "males", "females", "all"
+sex = "all"      
+
+#this is the time window in which to look. Note: for a single year just put e.g., c(1999,1999)
+time_constraint = c(1989, 2025)  
+
+#this is the minimum number of NCT that an individual was identified (photoID) to be included in the analysis.
+min_contacts = 3  #this value will need to be tested, i.e., choose the "best" threshold...
+
+#only keep individuals with high resightability index
+statut.to.consider = c("ID") #option: ID, IS, ISC
+
+#quality of the photo (1,2,3)
+min_quality_of_capture_RighLeft = 0
+
+#visible proportion of the beluga (0-5)
+min_proportion_of_beluga_RighLeft = 0
+
+#individual mark distinctiveness RI max 1,2,3
+min_RI_max = 3
+
+
+#(to keep in mind) Limit the analysis to NCT's that have high levels of capture accuracy (most individuals have a photoID taken) ... i.e., keep only contacts where a certain percentage of individuals are identified
+min_NCT_capture_rate = 0.0#0.2
+
+#(to keep in mind) Limit the analysis to NCT's that are associated with a given behaviour (traveling, feeding, ...etc )
+#nct_behaviour = "traveling"
+
+#(to keep in mind) create associations based on groups not troupeau.
+
+```
+
+0.4 Use the paramters from above to subset the data
+
+```{r filter data}
+
+#filter duplicate observations of individuals in troop/contact observations
+df.net.NoDup <- df.net %>% dplyr::distinct(ID,NCT, .keep_all=TRUE)
+
+#remove non-highly recognisable individuals
+names(df.net.NoDup)[2] <- "ID"
+df.net.NoDup.join.ID <- left_join(df.net.NoDup,df.sight, by="ID")
+df.net.NoDup.join.ID <- df.net.NoDup.join.ID %>% filter(Statut == statut.to.consider)
+
+# df.net.NoDup.join.noNA.statut <-  df.net.NoDup.join %>% filter(!is.na(Statut))
+# sum(df.net.NoDup.join.noNA.statut$Statut=="ID")/nrow(df.net.NoDup.join.noNA.statut)
+# 
+# per.ID.by.photos <- df.net.NoDup.join %>% group_by(NCT) %>% summarise(perNCT = sum(Statut=="ID", na.rm = T)/n(), sampSize=n() )
+# 
+# summary(per.ID.by.photos$perNCT)
+# summary(sum(per.ID.by.photos$perNCT*per.ID.by.photos$sampSize)/sum(per.ID.by.photos$sampSize))
+
+ggplot(df.sight, aes(Nombre.de.capture.CaptData, color=Statut) ) + geom_density(alpha=0.1)
+
+#filter by sex
+if(sex=="males"){
+  df.net.NoDup.join.ID.sex <- df.net.NoDup.join.ID %>% filter(Sexe=="M")
+} else if(sex=="females"){
+  df.net.NoDup.join.ID.sex <- df.net.NoDup.join.ID %>% filter(Sexe=="F")
+} else {
+  df.net.NoDup.join.ID.sex <- df.net.NoDup.join.ID 
+}
+
+#Set time limits
+df.net.NoDup.join.ID.sex.time<-df.net.NoDup.join.ID.sex %>% filter(Annee>=time_constraint[1] &  Annee<=time_constraint[2]) 
+
+#Check ID tally: how many unique NCT an individual was observed  
+ID.tally<-df.net.NoDup.join.ID.sex.time %>% group_by(ID) %>% summarize(n=length(unique(NCT)))
+#hist(ID.tally$n)
+
+#subset only individuals above threshold
+ID.tally.belowThreshold <- (ID.tally %>% filter(n>=min_contacts))$ID
+df.net.final <- df.net.NoDup.join.ID.sex.time %>% filter(ID %in% ID.tally.belowThreshold)
+
+#subset to only contacts that have above a certain of individuals identified
+#list.NCT <- (df.nct.per.sub %>% filter(ID.per.total > min_NCT_capture_rate))$NCT
+#df.net.final <- df.net.final[df.net.final$NCT %in% list.NCT,]
+
+#reset the dataframe 
+df.net <-  df.net.final#df.net.NoDup.join.ID.sex.time
+
+#get summary stats
+df.net.tot <- df.net %>% group_by(ID)%>%tally()
+summary(df.net.tot$n)
+```
+
+Plot the photoID data
+
+```{r}
+df.net.plot <-df.net
+
+df.net.plot <- df.net.plot[!is.na(df.net.plot$Lat.At.Ct),]
+
+coordinates(df.net.plot) <- c("Long.at.CT","Lat.At.Ct")
+
+crs(df.net.plot) <- "+init=epsg:4326"
+
+writeOGR(obj=df.net.plot, dsn="tempdir", layer="df.net.plot", driver="ESRI Shapefile", overwrite_layer = T)
+
+plot(df.net.plot)
+```
+
+Histogram of herd sizes
+
+```{r}
+df.nct.maxDens.plot <-df.nct.maxDens %>% filter(maxTot>0)
+#summary(df.nct.maxDens.plot)
+
+ggplot(df.nct.maxDens.plot, aes(x = maxTot)) + geom_histogram(binwidth = 1) + labs(x = "Herd Size", y = "Num NCT", title = "Histogram of Herd Size Distributions")
+```
+
+```{r}
+df.nctPerID <- df.net %>% dplyr::summarise(numNCT = dplyr::n_distinct(NCT), .by = ID)
+summary(df.nctPerID$numNCT)
+
+ggplot(df.nctPerID, aes(x = numNCT)) + geom_histogram(binwidth = 1) + labs(x="Unique NCT per ID", y="Number of IDs")
+
+```
+
+## CPSC672 Analysis
+
+```{r}
+#building yearly networks for the data
+years <- sort(unique(df.net$Annee))
+
+gbi.list <- list()
+assoc.list <- list()
+graph.list <- list()
+comm.list <- list()
+
+for (yr in years) {
+  
+  df.yr <- df.net %>% filter(Annee == yr)
+  
+  # Need at least 2 individuals and 1 NCT to build a network
+  if (length(unique(df.yr$ID)) < 2 | length(unique(df.yr$NCT)) < 1) {
+    message("Skipping ", yr, " not enough data")
+    next
+  }
+  
+  #create gbi matrix
+  all.ncts <- unique(df.yr$NCT)
+  all.ids  <- unique(df.yr$ID)
+  
+  gbi <- matrix(0, nrow = length(all.ncts), ncol = length(all.ids),
+                dimnames = list(all.ncts, all.ids))
+  
+  for (i in seq_len(nrow(df.yr))) {
+    nct.i <- as.character(df.yr$NCT[i])
+    id.i  <- as.character(df.yr$ID[i])
+    gbi[nct.i, id.i] <- 1
+  }
+  
+  gbi.list[[as.character(yr)]] <- gbi
+  
+#compute sri association
+  assoc <- get_network(gbi, data_format = "GBI", association_index = "SRI")
+  assoc.list[[as.character(yr)]] <- assoc
+  
+#build graph
+  g <- graph_from_adjacency_matrix(assoc, mode = "undirected",
+                                   weighted = TRUE, diag = FALSE)
+  
+  # Add sex as a vertex attribute
+  sex.lookup <- df.yr %>% select(ID, Sexe) %>% distinct()
+  V(g)$sex   <- sex.lookup$Sexe[match(V(g)$name, sex.lookup$ID)]
+  V(g)$year  <- yr
+  
+  # Remove weak edges SRI < 0.1 means the pair was rarely seen together
+  # Arbitraily chosen, can be raised to make network cleaner
+  g <- delete_edges(g, E(g)[weight < 0.1])
+  
+  graph.list[[as.character(yr)]] <- g
+  
+#community detection
+  if (ecount(g) > 0) {
+    comm.list[[as.character(yr)]] <- cluster_louvain(g)
+  }
+  
+  message("Year ", yr, ": ", vcount(g), " whales, ", ecount(g), " associations, ",
+          ifelse(!is.null(comm.list[[as.character(yr)]]),
+                 length(comm.list[[as.character(yr)]]), 0), " communities")
+}
+```
+
+```{r}
+# Create an output folder for the Gephi files
+dir.create("gephi_exports", showWarnings = FALSE)
+
+for (yr in names(graph.list)) {
+  g <- graph.list[[yr]]
+  
+  # Add community membership as a vertex attribute before export
+  if (!is.null(comm.list[[yr]])) {
+    V(g)$community <- as.character(membership(comm.list[[yr]]))
+  }
+  
+  outfile <- paste0("gephi_exports/beluga_network_", yr, ".graphml")
+  write_graph(g, file = outfile, format = "graphml")
+  message("Saved: ", outfile)
+}
+
+message("All GraphML files saved to gephi_exports/")
+```
+
+```{r}
+dir.create("gephi_exports/csv", showWarnings = FALSE)
+
+for (yr in names(graph.list)) {
+  g   <- graph.list[[yr]]
+  com <- comm.list[[yr]]
+  
+  # --- Edge list ---
+  el      <- as_data_frame(g, what = "edges")   # cols: from, to, weight
+  el$year <- as.integer(yr)
+  write.csv(el, paste0("gephi_exports/csv/edges_", yr, ".csv"), row.names = FALSE)
+  
+  # --- Node list ---
+  nl <- data.frame(
+    Id        = V(g)$name,
+    Label     = V(g)$name,
+    Sex       = V(g)$sex,
+    Year      = yr,
+    Community = if (!is.null(com)) as.character(membership(com)) else NA
+  )
+  write.csv(nl, paste0("gephi_exports/csv/nodes_", yr, ".csv"), row.names = FALSE)
+}
+
+message("CSV files saved to gephi_exports/csv/")
+```
+
+```{r}
+metrics <- data.frame(
+  year             = integer(),
+  n_whales         = integer(),
+  n_associations   = integer(),
+  density          = numeric(),
+  mean_degree      = numeric(),
+  mean_sri         = numeric(),
+  clustering_coef  = numeric(),
+  n_communities    = integer(),
+  modularity       = numeric()
+)
+
+for (yr in names(graph.list)) {
+  g   <- graph.list[[yr]]
+  com <- comm.list[[yr]]
+  
+  row <- data.frame(
+    year            = as.integer(yr),
+    n_whales        = vcount(g),
+    n_associations  = ecount(g),
+    density         = edge_density(g),
+    mean_degree     = mean(degree(g)),
+    mean_sri        = ifelse(ecount(g) > 0, mean(E(g)$weight), NA),
+    clustering_coef = transitivity(g, type = "global"),
+    n_communities   = ifelse(!is.null(com), length(com), NA),
+    modularity      = ifelse(!is.null(com), modularity(com), NA)
+  )
+  
+  metrics <- rbind(metrics, row)
+}
+
+print(metrics)
+```
+
+```{r}
+
+# Plotting basic metrics
+metrics.long <- metrics %>%
+  pivot_longer(cols = -year, names_to = "metric", values_to = "value")
+
+
+metric.labels <- c(
+  n_whales        = "Number of Whales",
+  n_associations  = "Number of Associations",
+  density         = "Network Density",
+  mean_degree     = "Mean Degree",
+  mean_sri        = "Mean SRI",
+  clustering_coef = "Clustering Coefficient",
+  n_communities   = "Number of Communities",
+  modularity      = "Modularity"
+)
+
+metrics.long$metric.label <- metric.labels[metrics.long$metric]
+
+ggplot(metrics.long, aes(x = year, y = value)) +
+  geom_line(colour = "#2171b5", linewidth = 0.8) +
+  geom_point(colour = "#2171b5", size = 2) +
+  facet_wrap(~ metric.label, scales = "free_y", ncol = 2) +
+  labs(
+    title    = "Beluga Social Metrics vs. Year",
+    x        = "Year",
+  ) +
+  theme_bw() +
+  theme(
+    strip.text       = element_text(size = 9, face = "bold"),
+    axis.text.x      = element_text(angle = 45, hjust = 1),
+    plot.title       = element_text(face = "bold", size = 13)
+  )
+```
+
+```{r}
+# Themed plots for presentation
+theme_presentation <- theme_minimal() +
+  theme(
+    plot.background  = element_rect(fill = "#1a1a1a", colour = NA),
+    panel.background = element_rect(fill = "#1a1a1a", colour = NA),
+    panel.grid.major = element_line(colour = "#333333", linewidth = 0.3),
+    panel.grid.minor = element_blank(),
+    text             = element_text(colour = "white", family = "sans"),
+    axis.text        = element_text(colour = "#cccccc", size = 14),
+    axis.title       = element_text(colour = "white", size = 16),
+    plot.title       = element_text(colour = "white", face = "bold", size = 20),
+    axis.text.x      = element_text(angle = 45, hjust = 1)
+  )
+
+accent <- "#4AEAB0"
+
+plot_metrics <- list(
+  clustering_coef = "Clustering Coefficient",
+  mean_sri        = "Mean SRI",
+  modularity      = "Modularity",
+  mean_degree     = "Mean Degree",
+  density         = "Network Density"
+)
+
+for (m in names(plot_metrics)) {
+  df_plot <- metrics %>% select(year, value = all_of(m))
+  
+  p <- ggplot(df_plot, aes(x = year, y = value)) +
+    geom_line(colour = accent, linewidth = 1) +
+    geom_point(colour = accent, size = 2.5) +
+    labs(title = plot_metrics[[m]], x = "Year", y = "") +
+    theme_presentation
+  
+  ggsave(paste0("plots/", m, ".png"), p, width = 10, height = 5, dpi = 300)
+}
+```
+
+```{r}
+#Uncovering stable dyads
+all.edges <- lapply(names(assoc.list), function(yr) {
+  assoc <- assoc.list[[yr]]
+  
+  #Use upper triangle to avoid duplicates
+  ut    <- which(upper.tri(assoc), arr.ind = TRUE)
+  
+  data.frame(
+    ID1  = rownames(assoc)[ut[,1]],
+    ID2  = colnames(assoc)[ut[,2]],
+    SRI  = assoc[ut],
+    year = as.integer(yr)
+  )
+}) %>% bind_rows()
+
+# Remove zero-SRI pairs (never seen together)
+all.edges <- all.edges %>% filter(SRI > 0)
+
+all.edges <- all.edges %>%
+  mutate(dyad = paste(pmin(ID1, ID2), pmax(ID1, ID2), sep = "_"))
+
+mean.sri.by.year <- all.edges %>%
+  group_by(year) %>%
+  summarise(mean_SRI = mean(SRI), sd_SRI = sd(SRI), n_dyads = n())
+
+print(mean.sri.by.year)
+
+#Identify top stable dyads
+top.dyads <- all.edges %>%
+  group_by(dyad) %>%
+  summarise(
+    mean_SRI   = mean(SRI),
+    n_years    = n(),
+    ID1        = first(ID1),
+    ID2        = first(ID2)
+  ) %>%
+  arrange(desc(n_years), desc(mean_SRI)) %>%
+  slice_head(n = 10)
+
+print(top.dyads)
+```
+
+\# Plot SRI over time for the top 10 most stable dyads
+
+top.dyad.edges \<- all.edges %\>% filter(dyad %in% top.dyads\$dyad)
+
+ggplot(top.dyad.edges, aes(x = year, y = SRI, colour = dyad, group = dyad)) +
+
+geom_line(linewidth = 0.7, alpha = 0.8) +
+
+geom_point(size = 1.5) +
+
+labs(
+
+title = "Top 10 Most Stable Beluga Dyad Associations Over Time",
+
+subtitle = "Each line = one pair of whales; gaps = year pair was not co-observed",
+
+x = "Year",
+
+y = "Simple Ratio Index (SRI)",
+
+colour = "Dyad (ID1_ID2)"
+
+) +
+
+theme_bw() +
+
+theme(
+
+legend.position = "right",
+
+legend.text = element_text(size = 7),
+
+plot.title = element_text(face = "bold", size = 12),
+
+axis.text.x = element_text(angle = 45, hjust = 1)
+
+)
+
+```{r}
+#Plot top dyads
+# Top 3 dyads only
+top.3 <- top.dyads %>% slice_head(n = 3)
+top.3.edges <- all.edges %>% filter(dyad %in% top.3$dyad)
+
+dyad_colours <- c("#4AEAB0", "#FF6B6B", "#FFC857")
+
+ggplot(top.3.edges, aes(x = year, y = SRI, colour = dyad, group = dyad)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  scale_colour_manual(values = dyad_colours) +
+  labs(
+    title  = "Most Stable Beluga Dyads Over Time",
+    x      = "Year",
+    y      = "Simple Ratio Index (SRI)",
+    colour = "Dyad"
+  ) +
+  theme_presentation +
+  theme(
+    legend.position  = "right",
+    legend.text      = element_text(colour = "white", size = 12),
+    legend.title     = element_text(colour = "white", size = 14)
+  )
+
+ggsave("plots/top_dyads.png", width = 10, height = 5, dpi = 300)
+```
+
+```{r}
+# Find all top-20 dyads involving whale 82
+whale_82_partners <- c("86", "87", "98", "152", "167", "222", "191")
+
+# Filter edges for whale 82's connections across all years
+ego_edges <- all.edges %>%
+  filter((ID1 == "82" | ID2 == "82")) %>%
+  mutate(partner = ifelse(ID1 == "82", ID2, ID1)) %>%
+  filter(partner %in% whale_82_partners) %>%
+  group_by(partner) %>%
+  summarise(
+    mean_SRI = mean(SRI),
+    n_years  = n()
+  )
+
+ggplot(ego_edges, aes(x = reorder(partner, -mean_SRI), y = mean_SRI, fill = n_years)) +
+  geom_col(width = 0.7) +
+  scale_fill_gradient(low = "#2a5a3a", high = "#4AEAB0") +
+  labs(
+    title = "Whale 82: A Social Hub",
+    subtitle = "Average SRI with top long-term partners",
+    x     = "Partner ID",
+    y     = "Mean SRI",
+    fill  = "Years\nTogether"
+  ) +
+  theme_presentation +
+  theme(
+    legend.text  = element_text(colour = "white"),
+    legend.title = element_text(colour = "white")
+  )
+
+ggsave("plots/whale_82_ego.png", width = 10, height = 5, dpi = 300)
+```
+
+```{r}
+library(fitdistrplus)
+
+# Get degree distribution from the all-years network
+deg <- degree(g.all)
+
+# Fit candidates
+fit_exp    <- fitdist(deg[deg > 0], "exp")
+fit_lnorm  <- fitdist(deg[deg > 0], "lnorm")
+fit_gamma  <- fitdist(deg[deg > 0], "gamma")
+
+# Compare fits
+gofstat(list(fit_exp, fit_lnorm, fit_gamma),
+        fitnames = c("Exponential", "Log-Normal", "Gamma"))
+
+# Plot with best fit overlay
+deg_df <- data.frame(degree = deg[deg > 0])
+
+ggplot(deg_df, aes(x = degree)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 1,
+                 fill = accent, alpha = 0.7, colour = "#2a5a3a") +
+  stat_function(fun = dgamma,
+                args = list(shape = fit_gamma$estimate["shape"],
+                            rate = fit_gamma$estimate["rate"]),
+                colour = "#FF6B6B", linewidth = 1.2) +
+  labs(
+    title = "Degree Distribution",
+    subtitle = "Red line = Gamma fit",
+    x = "Degree (number of associations)",
+    y = "Density"
+  ) +
+  theme_presentation
+
+ggsave("plots/degree_distribution.png", width = 10, height = 5, dpi = 300)
+```
+
+### Building Null Model 
+
+```{r}
+#Permutation Function
+permute_gbi <- function(gbi, n_swaps = NULL) {
+  perm <- gbi
+  n_row <- nrow(perm)
+  n_col <- ncol(perm)
+  
+  if(is.null(n_swaps)) {
+    n_swaps <- 5*sum(perm)
+  }
+  
+  swaps_done <- 0
+  attempts <- 0
+  max_attempts <- n_swaps * 100 
+  
+  while (swaps_done < n_swaps && attempts < max_attempts) {
+    attempts <- attempts + 1
+    
+    r <- sample.int(n_row, 2)
+    c <- sample.int(n_col, 2)
+    if (perm[r[1], c[1]] != perm[r[1], c[2]] &&
+        perm[r[2], c[1]] != perm[r[2], c[2]] &&
+        perm[r[1], c[1]] != perm[r[2], c[1]]) {
+      
+      # Flip the 2x2 submatrix
+      perm[r[1], c[1]] <- 1 - perm[r[1], c[1]]
+      perm[r[1], c[2]] <- 1 - perm[r[1], c[2]]
+      perm[r[2], c[1]] <- 1 - perm[r[2], c[1]]
+      perm[r[2], c[2]] <- 1 - perm[r[2], c[2]]
+      
+      swaps_done <- swaps_done + 1
+    }
+  }
+    list(
+      matrix = perm,
+      swaps_done = swaps_done,
+      attempts = attempts, 
+      swap_rate = swaps_done / attempts
+    )
+    
+}
+
+#Network construction function
+build_network <- function(gbi, edge_threshold = 0.1) {
+  invisible(capture.output(
+    assoc <- get_network(gbi, data_format = "GBI", association_index = "SRI")
+  ))
+  
+  #Build graph
+  g <- graph_from_adjacency_matrix(assoc, mode = "undirected", weighted = TRUE, diag   = FALSE)
+  #Prune weak edges
+  g <- delete_edges(g, E(g)[weight < edge_threshold])
+  
+  #Community detection
+  comm <- NULL
+  if(ecount(g) > 0) {
+    comm <- cluster_louvain(g)
+  }
+  
+  return(list(graph = g, community = comm))
+  
+}
+
+#Get network metrics
+extract_metrics <- function(g, comm) {
+  mean_path <- NA
+  if(ecount(g) >0) {
+    E(g)$dist <- 1 / E(g)$weight
+    sp <- distances(g, weights = E(g)$dist)
+    
+    sp[is.infinite(sp)] <- NA
+    diag(sp) <- NA
+    mean_path <- mean(sp, na.rm = TRUE)
+  }
+  
+  data.frame(
+    n_whales         = vcount(g),
+    n_associations   = ecount(g),
+    density          = edge_density(g),
+    mean_degree      = mean(degree(g)),
+    mean_sri         = ifelse(ecount(g) > 0, mean(E(g)$weight), NA),
+    clustering_coef  = transitivity(g, type = "global"),
+    mean_path_length = mean_path,
+    n_communities    = ifelse(!is.null(comm), length(comm), NA),
+    modularity       = ifelse(!is.null(comm), modularity(comm), NA)
+  )
+  
+  
+}
+
+#Running Null Model year, and all years
+run_null_model_year <- function(gbi, n_perms = 1000, edge_threshold = 0.1) {
+  
+  null_metrics <- vector("list", n_perms)
+  swap_diag    <- vector("list", n_perms)
+  
+  for (i in seq_len(n_perms)) {
+    
+    # Permute
+    perm_result <- permute_gbi(gbi)
+    perm_gbi    <- perm_result$matrix
+    
+    # Track swap diagnostics
+    swap_diag[[i]] <- data.frame(
+      perm       = i,
+      swaps_done = perm_result$swaps_done,
+      attempts   = perm_result$attempts,
+      swap_rate  = perm_result$swap_rate
+    )
+    
+    # Build network (same pipeline as observed)
+    net <- build_network(perm_gbi, edge_threshold = edge_threshold)
+    
+    # Extract metrics
+    null_metrics[[i]] <- extract_metrics(net$graph, net$community)
+    
+    # Progress message every 100 permutations
+    if (i %% 100 == 0) {
+      message("  Permutation ", i, " / ", n_perms,
+              " (swap rate: ", round(perm_result$swap_rate, 3), ")")
+    }
+  }
+  
+  list(
+    null_metrics     = bind_rows(null_metrics),
+    swap_diagnostics = bind_rows(swap_diag)
+  )
+} 
+
+run_null_model_all <- function(gbi.list, graph.list, comm.list,
+                                n_perms = 1000, edge_threshold = 0.1) {
+  
+  null_distributions <- list()
+  obs_metrics_all    <- list()
+  swap_diagnostics   <- list()
+  
+  for (yr in names(gbi.list)) {
+    
+    # Defensive check: skip if this year is missing from observed results
+    if (is.null(graph.list[[yr]])) {
+      message("Skipping year ", yr, " -- not found in graph.list")
+      next
+    }
+    
+    message("Running null model for year ", yr, "...")
+    
+    # Get observed metrics for this year
+    g   <- graph.list[[yr]]
+    com <- comm.list[[yr]]  # can be NULL if no edges that year, that's fine
+    obs_row <- extract_metrics(g, com)
+    obs_row$year <- as.integer(yr)
+    obs_metrics_all[[yr]] <- obs_row
+    
+    # Run null model
+    year_result <- run_null_model_year(
+      gbi.list[[yr]], n_perms = n_perms, edge_threshold = edge_threshold
+    )
+    
+    null_distributions[[yr]] <- year_result$null_metrics
+    null_distributions[[yr]]$year <- as.integer(yr)
+    
+    swap_diagnostics[[yr]] <- year_result$swap_diagnostics
+    swap_diagnostics[[yr]]$year <- as.integer(yr)
+    
+    message("  Done: ", yr)
+  }
+  
+  list(
+    null_distributions = null_distributions,
+    observed_metrics   = bind_rows(obs_metrics_all),
+    swap_diagnostics   = swap_diagnostics
+  )
+}
+
+#Comparison function
+
+compute_pvalues <- function(results, tail_direction = NULL) {
+  
+  default_tails <- list(
+    n_associations   = "upper",
+    density          = "upper",
+    mean_degree      = "upper",
+    mean_sri         = "upper",
+    clustering_coef  = "upper",
+    mean_path_length = "lower",
+    n_communities    = "upper",
+    modularity       = "upper"
+  )
+  
+  if (!is.null(tail_direction)) {
+    for (m in names(tail_direction)) {
+      default_tails[[m]] <- tail_direction[[m]]
+    }
+  }
+  
+  metric_cols <- names(default_tails)
+  pval_rows <- list()
+  
+  for (yr in names(results$null_distributions)) {
+    
+    obs  <- results$observed_metrics %>% filter(year == as.integer(yr))
+    null <- results$null_distributions[[yr]]
+    
+    row <- data.frame(year = as.integer(yr))
+    
+    for (m in metric_cols) {
+      obs_val   <- obs[[m]]
+      null_vals <- null[[m]]
+      tail_dir  <- default_tails[[m]]
+      
+      if (is.na(obs_val) || all(is.na(null_vals))) {
+        row[[paste0(m, "_obs")]]       <- obs_val
+        row[[paste0(m, "_null_mean")]] <- NA
+        row[[paste0(m, "_pval")]]      <- NA
+        row[[paste0(m, "_tail")]]      <- tail_dir
+      } else {
+        null_vals <- null_vals[!is.na(null_vals)]
+        
+        if (tail_dir == "upper") {
+          pval <- (1 + sum(null_vals >= obs_val)) / (1 + length(null_vals))
+        } else {
+          pval <- (1 + sum(null_vals <= obs_val)) / (1 + length(null_vals))
+        }
+        
+        row[[paste0(m, "_obs")]]       <- obs_val
+        row[[paste0(m, "_null_mean")]] <- mean(null_vals)
+        row[[paste0(m, "_pval")]]      <- pval
+        row[[paste0(m, "_tail")]]      <- tail_dir
+      }
+    }
+    
+    pval_rows[[yr]] <- row
+  }
+  
+  bind_rows(pval_rows)
+}
+
+#Plotting
+plot_null_vs_observed <- function(results, year) {
+  
+  yr_char <- as.character(year)
+  obs  <- results$observed_metrics %>% filter(year == !!year)
+  null <- results$null_distributions[[yr_char]]
+  
+  metric_cols <- c("n_associations", "density", "mean_degree", "mean_sri",
+                   "clustering_coef", "mean_path_length", "modularity")
+  
+  metric_labels <- c(
+    n_associations   = "Number of Associations",
+    density          = "Network Density",
+    mean_degree      = "Mean Degree",
+    mean_sri         = "Mean SRI",
+    clustering_coef  = "Clustering Coefficient",
+    mean_path_length = "Mean Path Length",
+    modularity       = "Modularity"
+  )
+  
+  null_long <- null %>%
+    select(all_of(metric_cols)) %>%
+    pivot_longer(cols = everything(), names_to = "metric", values_to = "value") %>%
+    filter(!is.na(value))
+  
+  null_long$metric_label <- metric_labels[null_long$metric]
+  
+  # Observed values in long format
+  obs_long <- obs %>%
+    select(all_of(metric_cols)) %>%
+    pivot_longer(cols = everything(), names_to = "metric", values_to = "value") %>%
+    filter(!is.na(value))
+  
+  obs_long$metric_label <- metric_labels[obs_long$metric]
+  
+  ggplot(null_long, aes(x = value)) +
+    geom_histogram(bins = 30, fill = "grey70", colour = "grey50", alpha = 0.7) +
+    geom_vline(data = obs_long, aes(xintercept = value),
+               colour = "red", linewidth = 1, linetype = "dashed") +
+    facet_wrap(~ metric_label, scales = "free", ncol = 2) +
+    labs(
+      title    = paste0("Null Model vs Observed \u2014 Year ", year),
+      subtitle = "Grey = null distribution | Red dashed line = observed value",
+      x        = "Metric Value",
+      y        = "Count (permutations)"
+    ) +
+    theme_bw() +
+    theme(
+      strip.text  = element_text(size = 9, face = "bold"),
+      plot.title  = element_text(face = "bold", size = 13)
+    )
+}
+```
+
+```{r}
+#Test run for null model
+test_year <- "1999"
+result <- run_null_model_year(gbi.list[[test_year]], n_perms = 100)
+summary(result$swap_diagnostics$swap_rate)
+summary(result$null_metrics)
+test_results <- list(
+  null_distributions = list(),
+  observed_metrics   = extract_metrics(graph.list[[test_year]], comm.list[[test_year]])
+)
+test_results$observed_metrics$year <- as.integer(test_year)
+test_results$null_distributions[[test_year]] <- result$null_metrics
+test_results$null_distributions[[test_year]]$year <- as.integer(test_year)
+plot_null_vs_observed(test_results, year = as.integer(test_year))
+```
+
+```{r}
+#Run null model for all years, 1000 perms
+results <- run_null_model_all(gbi.list, graph.list, comm.list, n_perms = 1000)
+```
+
+### Analyzing Null Results
+
+```{r}
+cat("Years completed:", length(results$null_distributions), "\n")
+cat("Years:", paste(names(results$null_distributions), collapse = ", "), "\n")
+```
+
+```{r}
+sig_summary <- summary_long %>%
+  group_by(label) %>%
+  summarise(
+    n_years     = n(),
+    n_sig       = sum(pval < 0.05),
+    pct_sig     = round(100 * n_sig / n_years, 1),
+    mean_obs    = round(mean(observed, na.rm = TRUE), 4),
+    mean_null   = round(mean(null_mean, na.rm = TRUE), 4),
+    mean_diff   = round(mean(observed - null_mean, na.rm = TRUE), 4)
+  ) %>%
+  arrange(desc(pct_sig))
+
+print(sig_summary, n = 10)
+```
+
+```{r}
+# Check which years ran successfully
+cat("Years completed:", length(results$null_distributions), "\n")
+cat("Years:", paste(names(results$null_distributions), collapse = ", "), "\n")
+
+# Check swap diagnostics across all years
+all_diag <- bind_rows(results$swap_diagnostics)
+diag_summary <- all_diag %>%
+  group_by(year) %>%
+  summarise(
+    mean_swap_rate = mean(swap_rate),
+    min_swap_rate  = min(swap_rate),
+    mean_swaps     = mean(swaps_done)
+  )
+print(diag_summary, n = 50)
+
+# Compute p-values
+pvals %>% select(year, ends_with("_pval")) %>% as.data.frame() %>% print()
+
+# The summary plot from before
+metric_cols <- c("n_associations", "density", "mean_degree", "mean_sri",
+                 "clustering_coef", "mean_path_length", "modularity")
+
+metric_labels <- c(
+  n_associations   = "Number of Associations",
+  density          = "Network Density",
+  mean_degree      = "Mean Degree",
+  mean_sri         = "Mean SRI",
+  clustering_coef  = "Clustering Coefficient",
+  mean_path_length = "Mean Path Length",
+  modularity       = "Modularity"
+)
+
+summary_long <- do.call(rbind, lapply(metric_cols, function(m) {
+  data.frame(
+    year      = pvals$year,
+    metric    = m,
+    label     = metric_labels[m],
+    observed  = pvals[[paste0(m, "_obs")]],
+    null_mean = pvals[[paste0(m, "_null_mean")]],
+    pval      = pvals[[paste0(m, "_pval")]]
+  )
+}))
+
+summary_long$sig <- ifelse(summary_long$pval < 0.05, "p < 0.05", "n.s.")
+
+ggplot(summary_long, aes(x = year)) +
+  geom_line(aes(y = null_mean), colour = "grey50", linewidth = 0.6) +
+  geom_point(aes(y = null_mean), colour = "grey50", size = 1.5, shape = 16) +
+  geom_point(aes(y = observed, colour = sig), size = 2.5) +
+  scale_colour_manual(values = c("p < 0.05" = "red", "n.s." = "steelblue")) +
+  facet_wrap(~ label, scales = "free_y", ncol = 2) +
+  labs(
+    title    = "Observed vs Null Model Across Years",
+    subtitle = "Grey line = null mean | Points = observed (red = significant)",
+    x        = "Year",
+    y        = "Metric Value",
+    colour   = ""
+  ) +
+  theme_bw() +
+  theme(
+    strip.text  = element_text(size = 9, face = "bold"),
+    plot.title  = element_text(face = "bold", size = 13),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "bottom"
+  )
+```
+
+```{r}
+
+#Stylized plot for presentation
+key_metrics <- c("clustering_coef", "mean_sri", "modularity")
+summary_key <- summary_long %>% filter(metric %in% key_metrics)
+
+summary_key$label <- factor(summary_key$label,
+                             levels = c("Mean SRI", "Clustering Coefficient", "Modularity"))
+
+ggplot(summary_key, aes(x = year)) +
+  geom_line(aes(y = null_mean), colour = "#888888", linewidth = 0.7, linetype = "dashed") +
+  geom_point(aes(y = null_mean), colour = "#888888", size = 2, shape = 16) +
+  geom_line(aes(y = observed), colour = accent, linewidth = 0.8, alpha = 0.5) +
+  geom_point(aes(y = observed, colour = sig), size = 3) +
+  scale_colour_manual(values = c("p < 0.05" = accent, "n.s." = "#888888")) +
+  facet_wrap(~ label, scales = "free_y", ncol = 1) +
+  labs(
+    title    = "Observed vs Null Model",
+    subtitle = "Dashed grey = null mean | Green = observed (significant)",
+    x        = "Year",
+    y        = "",
+    colour   = ""
+  ) +
+  theme_presentation +
+  theme(
+    strip.text       = element_text(colour = "white", face = "bold", size = 14),
+    strip.background = element_rect(fill = "#2a2a2a", colour = NA),
+    legend.position  = "none",
+    panel.spacing    = unit(1, "lines")
+  )
+
+ggsave("plots/null_model_results.png", width = 10, height = 8, dpi = 300)
+```
+
+### All years
+
+```{r}
+# Build a GBI matrix across all years
+all.ncts <- unique(df.net$NCT)
+all.ids  <- unique(df.net$ID)
+
+gbi.all <- matrix(0, nrow = length(all.ncts), ncol = length(all.ids),
+                  dimnames = list(all.ncts, all.ids))
+
+for (i in seq_len(nrow(df.net))) {
+  nct.i <- as.character(df.net$NCT[i])
+  id.i  <- as.character(df.net$ID[i])
+  gbi.all[nct.i, id.i] <- 1
+}
+
+# Build network same as yearly pipeline
+invisible(capture.output(
+  assoc.all <- get_network(gbi.all, data_format = "GBI", association_index = "SRI")
+))
+
+g.all <- graph_from_adjacency_matrix(assoc.all, mode = "undirected",
+                                      weighted = TRUE, diag = FALSE)
+
+# Add sex attribute
+sex.lookup <- df.net %>% select(ID, Sexe) %>% distinct()
+V(g.all)$sex <- sex.lookup$Sexe[match(V(g.all)$name, sex.lookup$ID)]
+
+# Prune weak edges
+g.all <- delete_edges(g.all, E(g.all)[weight < 0.1])
+
+# Community detection
+comm.all <- NULL
+if (ecount(g.all) > 0) {
+  comm.all <- cluster_louvain(g.all)
+  V(g.all)$community <- as.character(membership(comm.all))
+}
+
+cat("Total network:", vcount(g.all), "belugas,", ecount(g.all), "edges,",
+    length(comm.all), "communities\n")
+
+# Export for Gephi
+write_graph(g.all, file = "gephi_exports/beluga_network_ALL_YEARS.graphml",
+            format = "graphml")
+```
+
+## Sim Sampling (Not for CPSC672)
+
+```{r}
+# Coordinates pool - valid locations, keep herd_size = 0
+df.sim.coords <- df.nct %>%
+  group_by(NCT) %>%
+  summarise(
+    lat = first(lat),
+    long = first(long),
+    herd_size = max(Total.den.)
+  ) %>%
+  filter(
+    !is.na(lat), !is.na(long),
+    long < 0
+  )
+
+# Sample size pool just need actual IDs
+df.sim.samples <- df.nct %>%
+  group_by(NCT) %>%
+  summarise(
+    herd_size = max(Total.den.)
+  ) %>%
+  left_join(df.net.numbID, by = "NCT") %>%
+  filter(
+    !is.na(numbIDs),
+    numbIDs > 0
+  )
+
+cat("Coordinate pool:", nrow(df.sim.coords), "\n")
+cat("Sample size pool:", nrow(df.sim.samples), "\n")
+```
+
+```{r}
+#Prepping Data for sim sampling
+df.sim.export <- df.nct %>%
+  group_by(NCT) %>%
+  summarise(
+    year = first(Annee),
+    lat = first(lat),
+    long = first(long),
+    herd_size = max(Total.den.),
+  ) %>%
+  left_join(df.net.numbID, by = "NCT") %>%
+  filter(
+    !is.na(lat), !is.na(long),
+    long < 0,
+    !is.na(numbIDs),
+    numbIDs >= 1
+  )
+
+cat("NCTs for sim:", nrow(df.sim.export), "\n")
+summary(df.sim.export)
+
+#Conversion to UMT
+
+df.sim.sf <- st_as_sf(df.sim.export, coords = c("long", "lat"), crs = 4326)
+df.sim.utm <- st_transform(df.sim.sf, crs = 32619)
+
+utm_coords <- st_coordinates(df.sim.utm)
+df.sim.export$easting<-utm_coords[,1]
+df.sim.export$northing<- utm_coords[,2]
+
+summary(df.sim.export[, c("easting", "northing")])
+
+#Output
+write.csv(
+  df.sim.export %>% select(NCT, year, easting, northing, herd_size, numbIDs),
+  "sim_nct_data.csv",
+  row.names = FALSE
+)
+```
+
+\
