@@ -194,7 +194,7 @@ ggplot(df.nctPerID, aes(x = numNCT)) + geom_histogram(binwidth = 1) + labs(x="Un
 
 ```
 
-## CPSC672 Analysis
+## CPSC607 Analysis
 
 ```{r}
 #building yearly networks for the data
@@ -1079,7 +1079,7 @@ write_graph(g.all, file = "gephi_exports/beluga_network_ALL_YEARS.graphml",
             format = "graphml")
 ```
 
-## Sim Sampling (Not for CPSC672)
+## Sim Sampling CPSC607 
 
 ```{r}
 # Coordinates pool - valid locations, keep herd_size = 0
